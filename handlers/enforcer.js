@@ -1,41 +1,40 @@
-const { db } = require('../lib/db');
-const { PRIVATE_CHAT } = require('../lib/config');
+// handlers/enforcer.js
 const { checkAllRequired, kickFromPrivate } = require('../lib/membership');
+const { getMember, patchMember, listActiveUserIds } = require('../lib/store');
 
 async function enforceMembership(bot, userId, notify = true) {
-  const row = db.prepare("SELECT status FROM members WHERE user_id=?").get(userId);
+  const row = await getMember(userId);
   if (!row || row.status !== 'active') return;
 
   const ok = await checkAllRequired(bot, userId);
   if (ok) {
-    db.prepare("UPDATE members SET last_check=? WHERE user_id=?").run(Date.now(), userId);
+    await patchMember(userId, { last_check: Date.now() });
     return;
   }
 
   await kickFromPrivate(bot, userId);
-  db.prepare("UPDATE members SET status='removed', last_check=? WHERE user_id=?")
-    .run(Date.now(), userId);
+  await patchMember(userId, { status: 'removed', last_check: Date.now() });
 
   if (notify) {
     try {
       await bot.telegram.sendMessage(
         userId,
-        "⚠️ Siz majburiy kanal(lar)dan chiqib ketgansiz.\n" +
-        "Shu sabab yopiq kanalga kirish bekor qilindi. Qayta a'zo bo‘lib, botda tasdiqlang."
+        "⚠️ Majburiy kanal(lar)dan chiqib ketgansiz.\n" +
+        "Yopiq kanalga kirish bekor qilindi. Qayta a'zo bo‘lib, botda tasdiqlang."
       );
-    } catch {}
+    } catch { }
   }
 }
 
 function registerQuickRecheck(bot) {
   const lastPing = new Map();
-  const THROTTLE_MS = 10 * 60 * 1000; // 10 daqiqa
+  const THROTTLE_MS = 10 * 60 * 1000;
 
   bot.on('message', async (ctx) => {
     const u = ctx.from;
-    if (!u || !u.id || !PRIVATE_CHAT) return;
+    if (!u || !u.id) return;
 
-    const row = db.prepare("SELECT status FROM members WHERE user_id=?").get(u.id);
+    const row = await getMember(u.id);
     if (!row || row.status !== 'active') return;
 
     const now = Date.now();
@@ -47,4 +46,9 @@ function registerQuickRecheck(bot) {
   });
 }
 
-module.exports = { enforceMembership, registerQuickRecheck };
+async function cronSweep(bot) {
+  const ids = await listActiveUserIds();
+  for (const uid of ids) await enforceMembership(bot, uid, true);
+}
+
+module.exports = { enforceMembership, registerQuickRecheck, cronSweep };
